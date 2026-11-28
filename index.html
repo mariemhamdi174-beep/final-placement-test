@@ -122,6 +122,7 @@ textarea:focus{outline:none;border-color:var(--c)}
 .res .pc{font:600 1.4rem Fredoka,sans-serif;color:var(--ok)}
 .res h3{margin-top:18px;color:var(--blue)}
 .res .txt{white-space:pre-line;background:#f6f8ff;border-radius:14px;padding:10px 14px;margin-top:6px;text-align:left}
+.res .okmsg{color:var(--ok);font-weight:800;margin-top:14px;font-size:1.05rem}
 .res .warn{color:#c92a2a;font-weight:800;margin-top:14px}
 .acts{margin-top:8px}.acts button,.acts .mail{display:inline-block;margin:6px;font:700 1rem Nunito,sans-serif;padding:8px 18px;border-radius:99px;border:2px solid var(--blue);background:#fff;color:var(--blue);text-decoration:none;cursor:pointer}.acts .mail{background:var(--blue);color:#fff}.acts button:disabled{opacity:1}
 
@@ -414,7 +415,7 @@ async function submit(){
     else if(!String(v).replace(/\s/g,'')||v===s.blank)empty++;
   }
   if(empty&&!confirm('You have '+empty+' empty answer(s). Submit anyway?'))return;
-  go.disabled=true;go.textContent='Sending… marking your test';
+  go.disabled=true;go.textContent='Sending… please wait';
   const text=ta.value,cls_=cl.value.trim(),g=gradeAll(a);
   /* If the page is on a website that has the teacher's server, use it (AI marks the writing and the result is e-mailed). Otherwise everything works here on the page. */
   let srv=null;
@@ -423,34 +424,47 @@ async function submit(){
     try{const x=await fetch('/api/submit',{method:'POST',signal:ctl.signal,headers:{'content-type':'application/json'},body:JSON.stringify({name,cls:cls_,a,w:text})});if(x.ok){const j=await x.json();if(j&&typeof j.total==='number')srv=j}}catch(e){}
     clearTimeout(tm);
   }
+  const total=srv?srv.total:g.total,max=srv?srv.max:g.max,pct=srv?srv.pct:pctOf(g.total,g.max),w=srv&&srv.writing;
+  const txt=reportText(name,cls_,g,text);
+  const html='<!doctype html><meta charset="utf-8"><title>Result – '+esc(name)+'</title><body style="font-family:Arial,sans-serif;max-width:900px;margin:20px auto">'+reportHTML(name,cls_,g,a,text);
+  const fname='result-'+name.replace(/[^\w؀-ۿ-]+/g,'_')+'.html',subject='Test result: '+name+' – '+total+'/'+max;
+  /* send the result to the teacher's e-mail automatically (the result file is attached) */
+  let sent=!!(srv&&srv.emailed);
+  if(!sent){
+    const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),25000);
+    try{
+      const fd=new FormData();
+      fd.append('_subject',subject);fd.append('_template','table');fd.append('_captcha','false');
+      fd.append('Student',name);fd.append('Class',cls_||'-');fd.append('Score',total+' / '+max+' ('+pct+'%)');
+      fd.append('Writing',text||'(empty)');fd.append('Details',txt);
+      fd.append('attachment',new File([html],fname,{type:'text/html'}));
+      const x=await fetch('https://formsubmit.co/ajax/'+TEACHER,{method:'POST',body:fd,headers:{Accept:'application/json'},signal:ctl.signal});
+      const j=await x.json();sent=x.ok&&(j.success===true||j.success==='true');
+    }catch(e){}
+    clearTimeout(tm);
+  }
   finished=true;reveal();
   document.querySelectorAll('input,select,textarea').forEach(x=>x.disabled=true);
   document.querySelectorAll('.ex button').forEach(x=>x.disabled=true);
-  const total=srv?srv.total:g.total,max=srv?srv.max:g.max,pct=srv?srv.pct:pctOf(g.total,g.max),w=srv&&srv.writing;
   const box=$('div',{className:'res'},$('div',{className:'big',textContent:'🎉 Well done, '+name+'!'}),$('div',{className:'n',textContent:total+' / '+max}),$('div',{className:'pc',textContent:pct+'%'}));
   if(w)box.append($('h3',{textContent:'Writing: '+w.score+' / 5'}),$('div',{className:'txt',textContent:w.comment}),$('h3',{textContent:'Corrected version'}),$('div',{className:'txt',textContent:w.corrected}));
   else box.append($('p',{className:'txt',textContent:'Your writing will be marked by your teacher (5 more marks).'}));
-  if(!(srv&&srv.emailed)){
-    const txt=reportText(name,cls_,g,text);
-    const html='<!doctype html><meta charset="utf-8"><title>Result – '+esc(name)+'</title><body style="font-family:Arial,sans-serif;max-width:900px;margin:20px auto">'+reportHTML(name,cls_,g,a,text);
-    const fname='result-'+name.replace(/[^\w؀-ۿ-]+/g,'_')+'.html',subject='Test result: '+name+' – '+total+'/'+max;
+  if(sent)box.append($('p',{className:'okmsg',textContent:'✔ Your result was sent to your teacher automatically.'}));
+  else{
     const download=()=>{const u=URL.createObjectURL(new Blob([html],{type:'text/html'}));const l=$('a',{href:u,download:fname});document.body.append(l);l.click();l.remove();setTimeout(()=>URL.revokeObjectURL(u),2000)};
     const sendMail=async()=>{
-      /* phones: share the result file itself (Gmail, WhatsApp, …) */
       try{
         const f=new File([html],fname,{type:'text/html'});
         if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:subject,text:txt.slice(0,800)});return}
       }catch(e){if(e&&e.name==='AbortError')return}
-      /* computers: save the file, then open the e-mail so the student only attaches it */
       download();toast('The result file was downloaded – attach it to the email');
       setTimeout(()=>{location.href='mailto:'+TEACHER+'?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(txt.slice(0,1200)+'\n\n(Please attach the downloaded file: '+fname+')')},900);
     };
-    const act=$('div',{className:'acts'},
-      $('p',{className:'warn',textContent:'Please send your result to your teacher:'}),
+    box.append($('div',{className:'acts'},
+      $('p',{className:'warn',textContent:'The result could not be sent automatically. Please send it to your teacher:'}),
       $('button',{type:'button',className:'mail',textContent:'✉️ Email the result file to my teacher',onclick:sendMail}),
       $('button',{type:'button',textContent:'⬇️ Download full result',onclick:download}),
-      $('button',{type:'button',textContent:'📋 Copy my result',onclick:()=>copyText(txt)}));
-    box.append(act);
+      $('button',{type:'button',textContent:'📋 Copy my result',onclick:()=>copyText(txt)})));
   }
   go.replaceWith(box);box.scrollIntoView({behavior:'smooth'});
 }
